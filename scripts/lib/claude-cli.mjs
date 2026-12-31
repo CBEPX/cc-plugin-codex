@@ -611,7 +611,7 @@ export function getClaudeAvailability(cwd) {
   }
 }
 
-// Oldest Claude Code CLI supported for protected (project-isolated) reviews.
+// Oldest Claude Code CLI supported for protected (project-isolated) reviews and for tasks.
 // 2.1.321 adds sandbox/permission and MCP OAuth redirect fixes to the earlier
 // excluded-settings and resumed-worktree protections;
 // a documented conservative floor, not a tested matrix of later releases.
@@ -633,12 +633,10 @@ export function isClaudeVersionAtLeast(versionText, minimum) {
   return difference === undefined || difference > 0;
 }
 
-function assertProtectedReviewSupport(cwd) {
+function assertClaudeVersion(cwd, code, subject) {
+  const minimum = MIN_PROTECTED_REVIEW_CLAUDE_VERSION;
   const availability = getClaudeAvailability(cwd);
-  if (
-    availability.available &&
-    isClaudeVersionAtLeast(availability.detail, MIN_PROTECTED_REVIEW_CLAUDE_VERSION)
-  ) {
+  if (availability.available && isClaudeVersionAtLeast(availability.detail, minimum)) {
     return;
   }
   const detail = availability.available
@@ -646,11 +644,20 @@ function assertProtectedReviewSupport(cwd) {
     : availability.detail;
   throw Object.assign(
     new Error(
-      `CLAUDE_REVIEW_UNSUPPORTED: Protected reviews require Claude Code CLI ${MIN_PROTECTED_REVIEW_CLAUDE_VERSION} or later (${detail}). ` +
-        "The review did not start. An operator must update Claude Code; the plugin does not retry with weaker isolation."
+      `${code}: ${subject} require Claude Code CLI ${minimum} or later (${detail}). ` +
+        "The run did not start. An operator must update Claude Code; the plugin does not retry with weaker isolation."
     ),
-    { code: "CLAUDE_REVIEW_UNSUPPORTED" }
+    { code }
   );
+}
+
+function assertProtectedReviewSupport(cwd) {
+  assertClaudeVersion(cwd, "CLAUDE_REVIEW_UNSUPPORTED", "Protected reviews and read-only tasks");
+}
+
+/** Refuse a write task when the CLI cannot make the sandbox mandatory. */
+export function assertSandboxedWriteSupport(cwd) {
+  assertClaudeVersion(cwd, "CLAUDE_WRITE_UNSUPPORTED", "Write tasks");
 }
 
 // Oldest stable CLI known to accept the hidden `--advisor <model>` flag. The
@@ -849,6 +856,7 @@ export class StreamParser {
       terminalReason: null,
       terminalIsError: null,
       terminalResultText: "",
+      lastMessageText: "",
       receivedTerminalEvent: false,
       unknownEvents: [],
       parseErrors: [],
@@ -1049,11 +1057,13 @@ export class StreamParser {
     if (inner?.type === "message_start") {
       // Keep terminal-tail recovery within this parent message, not prior progress.
       this.state.finalMessage = "";
+      this.state.lastMessageText = "";
       return null;
     }
     const delta = inner?.delta;
     if (delta?.type === "text_delta" && delta.text) {
       this.state.finalMessage += delta.text;
+      this.state.lastMessageText += delta.text;
       return {
         kind: "text",
         text: delta.text,
@@ -1067,6 +1077,7 @@ export class StreamParser {
       const blockDelta = inner.delta;
       if (blockDelta?.type === "text_delta" && blockDelta.text) {
         this.state.finalMessage += blockDelta.text;
+        this.state.lastMessageText += blockDelta.text;
         return {
           kind: "text",
           text: blockDelta.text,
@@ -1088,6 +1099,8 @@ export class StreamParser {
     // Tool use events
     if (inner?.type === "content_block_start") {
       const cb = inner.content_block;
+      // Only this copy separates blocks: finalMessage is shown to users and matched with the result.
+      if (this.state.lastMessageText) this.state.lastMessageText += "\n";
       if (cb?.type === "thinking" || cb?.type === "redacted_thinking") {
         return {
           kind: "thinking",
@@ -1366,35 +1379,6 @@ export function validateTurnCompletion(state, exitCode, options = {}) {
 // OS-level sandboxing, so we restrict the tool whitelist instead.
 // ---------------------------------------------------------------------------
 
-export const SANDBOX_READ_ONLY_BASH_TOOLS = [
-  "Bash(git status:*)",
-  "Bash(git diff:*)",
-  "Bash(git log:*)",
-  "Bash(git show:*)",
-  "Bash(git blame:*)",
-  "Bash(git rev-parse:*)",
-  "Bash(git branch:*)",
-  "Bash(git ls-files:*)",
-  "Bash(git merge-base:*)",
-  "Bash(git describe:*)",
-  "Bash(git shortlog:*)",
-  "Bash(git cat-file:*)",
-  "Bash(git tag --list:*)",
-  "Bash(git stash list:*)",
-  "Bash(git config --get:*)",
-];
-
-/** read-only: file reading + read-only git + web + read-only agents. No writes, MCP, or skills. */
-export const SANDBOX_READ_ONLY_TOOLS = [
-  "Read",
-  "Glob",
-  "Grep",
-  ...SANDBOX_READ_ONLY_BASH_TOOLS,
-  "WebSearch",
-  "WebFetch",
-  "Agent(explore,plan)",
-];
-
 /**
  * MCP server name used for the bundled read-only git MCP server. Exposes tools as
  * `mcp__<SERVER_NAME>__<toolName>` (see scripts/lib/mcp-git.mjs for the catalog).
@@ -1451,7 +1435,8 @@ export const SANDBOX_REVIEW_TOOLS = [
  *                  working; review runs expose no Bash built-in (`--tools` is
  *                  derived from the allowlist), so there is no shell surface to
  *                  exfiltrate or mutate state through.
- * workspace-write: Bash can write to cwd + OS temp dir only, no network from Bash.
+ * workspace-write: Bash can write to cwd + OS temp dir only. Write tasks use
+ *                  bypassPermissions, so Bash can still connect to any host.
  *                  All tools allowed (no allowedTools restriction).
  */
 export const SANDBOX_SETTINGS = {
@@ -1469,7 +1454,10 @@ export const SANDBOX_SETTINGS = {
   "workspace-write": {
     sandbox: {
       enabled: true,
+      // Write tasks run without permission prompts, so the sandbox must not be optional.
+      failIfUnavailable: true,
       autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
       filesystem: {
         allowWrite: [".", SANDBOX_TEMP_DIR],
       },
@@ -2059,6 +2047,8 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
         exitCode: code,
         sessionId: parser.state.sessionId,
         finalMessage: parser.state.finalMessage,
+        terminalResultText: parser.state.terminalResultText,
+        lastMessageText: parser.state.lastMessageText,
         structuredOutput: parser.state.structuredOutput,
         receivedTerminalEvent: parser.state.receivedTerminalEvent,
         terminalSubtype: parser.state.terminalSubtype,
@@ -2144,12 +2134,11 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
 }
 
 /**
- * Execute a review (non-streaming, no session persistence).
+ * Execute a review or a read-only task (no session persistence unless requested).
  *
  * The default allowlist is `SANDBOX_REVIEW_TOOLS` (Read/Glob/Grep/Web + the git
- * MCP tool surface). Callers that want to run with an alternative allowlist —
- * e.g., legacy `SANDBOX_READ_ONLY_TOOLS` for back-compat — can override via
- * `options.allowedTools`. Bash is intentionally excluded by default.
+ * MCP tool surface). Callers can override it via `options.allowedTools`. Bash
+ * is intentionally excluded by default.
  *
  * `--allowedTools` only pre-approves tools; every built-in stays exposed and the
  * user's own permission rules can still approve it (e.g. `Bash(git diff:*)`).
@@ -2187,6 +2176,8 @@ export async function runClaudeReview(cwd, prompt, options = {}) {
     exitCode: result.exitCode,
     warning: result.warning,
     result: result.finalMessage,
+    terminalResultText: result.terminalResultText,
+    lastMessageText: result.lastMessageText,
     structuredOutput: result.structuredOutput ?? null,
     receivedTerminalEvent: result.receivedTerminalEvent,
     sessionId: result.sessionId,

@@ -1770,8 +1770,13 @@ describe("Codex direct-skill E2E", () => {
       );
       assert.equal(setupResult.status, 0, setupResult.stderr || setupResult.stdout);
       const setupReport = JSON.parse(setupResult.stdout);
-      assert.equal(setupReport.hookTrust.ready, true);
+      assert.equal(setupReport.hookTrust.ready, false);
       assert.ok(setupReport.hookTrust.found > 0);
+      assert.equal(setupReport.hookTrust.pendingTrust, setupReport.hookTrust.found);
+      assert.doesNotMatch(
+        fs.readFileSync(path.join(testEnv.codexHome, "config.toml"), "utf8"),
+        /trusted_hash/
+      );
       assert.equal(setupReport.diagnostics.runtimeSource, "installed-cache");
       assert.equal(
         setupReport.diagnostics.pluginVersion,

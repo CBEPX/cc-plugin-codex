@@ -237,9 +237,9 @@ describe("renderSetupReport", () => {
   it("includes hook trust details when present", () => {
     const output = renderSetupReport({
       ...baseReport,
-      hookTrust: { detail: "trusted 3 native plugin hooks" },
+      hookTrust: { detail: "native plugin hooks trusted (3)" },
     });
-    assert.ok(output.includes("- hook trust: trusted 3 native plugin hooks"));
+    assert.ok(output.includes("- hook trust: native plugin hooks trusted (3)"));
   });
 
   it("shows review gate status", () => {

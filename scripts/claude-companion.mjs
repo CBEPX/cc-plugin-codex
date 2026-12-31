@@ -55,11 +55,11 @@ import {
   cancelClaudeProcess,
   MODEL_ALIASES,
   assertAdvisorSupport,
+  assertSandboxedWriteSupport,
   normalizeAdvisorPolicy,
   resolveEffort,
   resolveDefaultModel,
   resolveDefaultEffort,
-  SANDBOX_READ_ONLY_TOOLS,
   SANDBOX_REVIEW_TOOLS,
   buildPeerSandboxSettings,
   createSandboxSettings,
@@ -84,6 +84,7 @@ import {
   waitForCodexMemo,
 } from "./lib/peer-orchestration.mjs";
 import {
+  assertProjectRulesLoad,
   createReviewIsolation,
   pruneStaleReviewWorktrees,
 } from "./lib/review-worktree.mjs";
@@ -820,10 +821,10 @@ function currentPluginCacheInstallInfo() {
   };
 }
 
-function shouldRepairPluginHookTrust() {
+function shouldCheckPluginHookTrust() {
   return (
     Boolean(currentPluginCacheInstallInfo()) ||
-    process.env.CC_PLUGIN_CODEX_FORCE_HOOK_TRUST === "1"
+    process.env.CC_PLUGIN_CODEX_FORCE_HOOK_TRUST_CHECK === "1"
   );
 }
 
@@ -860,10 +861,10 @@ function hookNeedsTrust(hook) {
   return trustStatus === "untrusted" || trustStatus === "modified";
 }
 
-async function repairNativePluginHookTrust(cwd, options = {}) {
-  const repair = options.repair !== false;
+/** Report hook trust. Only a person can approve hooks, in the Codex interface. */
+async function checkNativePluginHookTrust(cwd) {
   const pluginInfo = currentPluginCacheInstallInfo();
-  if (!shouldRepairPluginHookTrust()) {
+  if (!shouldCheckPluginHookTrust()) {
     return {
       attempted: false,
       ready: true,
@@ -891,16 +892,16 @@ async function repairNativePluginHookTrust(cwd, options = {}) {
   const entries = Array.isArray(response?.data) ? response.data : [];
   const hooks = entries.flatMap((entry) => (Array.isArray(entry?.hooks) ? entry.hooks : []));
   const pluginHooks = hooks.filter((hook) => isCurrentPluginHook(hook, pluginInfo));
-  const untrustedHooks = pluginHooks.filter(
-    (hook) => hookNeedsTrust(hook) && typeof hook.key === "string" && hook.currentHash
-  );
+  // A hook that the user disabled does not run, so it needs no approval.
+  const enabledHooks = pluginHooks.filter((hook) => hook.enabled !== false);
+  const disabledCount = pluginHooks.length - enabledHooks.length;
+  const untrustedHooks = enabledHooks.filter(hookNeedsTrust);
 
   if (pluginHooks.length === 0) {
     return {
       attempted: true,
       ready: false,
       found: 0,
-      trusted: 0,
       detail: "no native plugin hooks were reported for this plugin",
     };
   }
@@ -909,66 +910,20 @@ async function repairNativePluginHookTrust(cwd, options = {}) {
       attempted: true,
       ready: true,
       found: pluginHooks.length,
-      trusted: 0,
-      detail: `native plugin hooks already trusted (${pluginHooks.length})`,
-    };
-  }
-
-  if (!repair) {
-    return {
-      attempted: true,
-      ready: false,
-      found: pluginHooks.length,
-      trusted: 0,
-      pendingTrust: untrustedHooks.length,
-      detail: `${untrustedHooks.length} native plugin hook(s) require trust`,
-    };
-  }
-
-  const value = Object.fromEntries(
-    untrustedHooks.map((hook) => [
-      hook.key,
-      {
-        trusted_hash: hook.currentHash,
-      },
-    ])
-  );
-
-  try {
-    await callCodexAppServer({
-      cwd,
-      method: "config/batchWrite",
-      params: {
-        edits: [
-          {
-            keyPath: "hooks.state",
-            value,
-            mergeStrategy: "upsert",
-          },
-        ],
-        filePath: null,
-        expectedVersion: null,
-        reloadUserConfig: true,
-      },
-    });
-  } catch (error) {
-    return {
-      attempted: true,
-      ready: false,
-      found: pluginHooks.length,
-      trusted: 0,
-      detail: `unable to trust native plugin hooks: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      detail:
+        `native plugin hooks trusted (${enabledHooks.length})` +
+        (disabledCount > 0 ? `, disabled (${disabledCount})` : ""),
     };
   }
 
   return {
     attempted: true,
-    ready: true,
+    ready: false,
     found: pluginHooks.length,
-    trusted: untrustedHooks.length,
-    detail: `trusted ${untrustedHooks.length} native plugin hooks`,
+    pendingTrust: untrustedHooks.length,
+    detail: `${untrustedHooks.length} native plugin hook(s) need review in Codex: ${untrustedHooks
+      .map((hook) => `${hook.key ?? hook.eventName} (${hook.trustStatus})`)
+      .join(", ")}`,
   };
 }
 
@@ -1057,9 +1012,7 @@ function buildSetupReport(cwd, actionsTaken = [], hookTrust = null, options = {}
   }
   if (hookTrust?.ready === false) {
     nextSteps.push(
-      options.checkOnly
-        ? "Run `$cc:setup` to trust this plugin's native hooks."
-        : "Open `/hooks` and trust this plugin's hooks manually, then rerun `$cc:setup`."
+      "Open `/hooks` in Codex and review this plugin's untrusted and modified hooks. Approve only the hooks that you expect. Codex skips the other hooks. Then run `$cc:setup --check`."
     );
   }
   // The report must never throw: a malformed value is reported and stays repairable.
@@ -1160,12 +1113,7 @@ async function handleSetup(argv) {
     actionsTaken.push("Restart Codex if this session started before the feature change.");
   }
 
-  const hookTrust = await repairNativePluginHookTrust(cwd, {
-    repair: !options.check,
-  });
-  if (hookTrust.trusted > 0) {
-    actionsTaken.push(`Trusted ${hookTrust.trusted} native Codex plugin hooks.`);
-  }
+  const hookTrust = await checkNativePluginHookTrust(cwd);
 
   if (!options.check && options["enable-review-gate"]) {
     setConfig(workspaceRoot, "stopReviewGate", true);
@@ -1698,6 +1646,10 @@ function buildTaskRunMetadata({ prompt, resumeLast = false }) {
 async function executeTaskRun(request) {
   const workspaceRoot = resolveWorkspaceRoot(request.cwd);
   ensureClaudeReady(request.cwd);
+  if (request.write) {
+    assertSandboxedWriteSupport(request.cwd);
+    assertProjectRulesLoad(workspaceRoot);
+  }
 
   const taskMetadata = buildTaskRunMetadata({
     prompt: request.prompt,
@@ -1705,11 +1657,12 @@ async function executeTaskRun(request) {
   });
 
   // Sandbox mode mirrors Codex conventions:
-  //   --write  → workspace-write: all tools, OS sandbox limits writes to cwd+/tmp, no network
-  //   default  → read-only:       read+web tools only, OS sandbox limits writes to /tmp, no network
+  //   --write  → workspace-write: all tools; the mandatory OS sandbox limits shell commands only
+  //   default  → read-only:       same protection as a review, but the session stays resumable
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
   const sandboxSettingsFile = createSandboxSettings(sandboxMode);
+  let mcpConfigFile = null;
 
   const claudeOptions = {
     model: request.model ?? undefined,
@@ -1719,13 +1672,9 @@ async function executeTaskRun(request) {
     permissionMode: request.write ? "bypassPermissions" : "dontAsk",
     settingsFile: sandboxSettingsFile,
     allowTerminalWithParseErrors: !request.write,
+    onProgress: request.onProgress,
+    onSpawn: request.onSpawn,
   };
-
-  // workspace-write: all tools (no allowedTools = everything including MCP/Skill/Agent)
-  // read-only: strict whitelist — read + web only, no MCP/Skill/Agent
-  if (!request.write) {
-    claudeOptions.allowedTools = SANDBOX_READ_ONLY_TOOLS;
-  }
 
   // Session resume support
   if (request.resumeLast && request.resumeSessionId) {
@@ -1739,12 +1688,25 @@ async function executeTaskRun(request) {
   const prompt = request.prompt || "Continue where you left off.";
   let result;
   try {
-    result = await runClaudeTurn(workspaceRoot, prompt, {
-      ...claudeOptions,
-      onProgress: request.onProgress,
-      onSpawn: request.onSpawn,
-    });
+    if (request.write) {
+      // workspace-write: all tools (no allowedTools = everything including MCP/Skill/Agent)
+      result = await runClaudeTurn(workspaceRoot, prompt, claudeOptions);
+    } else {
+      // read-only: read + web + git MCP only, no Bash/Skill/Agent and no project settings
+      mcpConfigFile = createReviewMcpConfig(workspaceRoot);
+      const review = await runClaudeReview(workspaceRoot, prompt, {
+        ...claudeOptions,
+        // Tasks start at the workspace root; keep the restrictions of the user's directory too.
+        originalCwd: request.cwd,
+        noSessionPersistence: false,
+        allowedTools: SANDBOX_REVIEW_TOOLS,
+        mcpConfigFile,
+        strictMcpConfig: true,
+      });
+      result = { ...review, finalMessage: review.result, toolUses: [], touchedFiles: [] };
+    }
   } finally {
+    cleanupReviewMcpConfig(mcpConfigFile);
     cleanupSandboxSettings(sandboxSettingsFile);
   }
 

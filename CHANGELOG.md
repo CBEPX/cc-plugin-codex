@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Make rescue tasks read-only by default. The rescue skill adds `--write` only when the request explicitly asks for edits, and a resumed task does not keep write access. A read-only task now has the protection of a review: no shell, no subagents, no project settings, and only the bundled git MCP. It keeps the project `deny` and `ask` rules, also from the directory where the task starts.
+- Require Claude Code 2.1.321 or later for all rescue tasks. An older version is refused with `CLAUDE_REVIEW_UNSUPPORTED` for a read-only task and `CLAUDE_WRITE_UNSUPPORTED` for a write task.
+- Stop a write task when the OS sandbox is unavailable. Before, the task ran without the sandbox.
+- Do not approve hooks in setup. Setup reports each enabled hook that is untrusted or modified, and only a person can approve it in `/hooks`. Setup ignores the trust status of hooks that the user disabled.
+
+### Fixed
+
+- Accept a Stop review verdict only when the final result starts with `ALLOW:`. A line that starts with `BLOCK:`, also after Markdown markers, blocks the stop when it is in the final result or in the last streamed message. Before, a quoted `ALLOW:` could end the review.
+- Stop a write task with `PROJECT_SETTINGS_UNSUPPORTED` when a project settings file is not valid JSON or has a malformed permission rule. Claude Code skips such a file or rule in a non-interactive run. An empty file counts as no settings. The plugin does not detect other mistakes, such as a misspelled tool name or a value of the wrong type, and a write task can then run without that rule.
+- Name the directory and the rule when a relative `Read` or `Edit` rule cannot be kept because the directory name contains glob characters, for example `app/[slug]`.
+
 ## v1.9.0
 
 ### Added

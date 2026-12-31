@@ -20,6 +20,7 @@ Your first line must be exactly one of:
 - ALLOW: <short reason>
 - BLOCK: <short reason>
 Do not put anything before that first line.
+Start that line with ALLOW: or BLOCK:, without a list marker, quotation mark, or other formatting.
 </compact_output_contract>
 
 <default_follow_through_policy>

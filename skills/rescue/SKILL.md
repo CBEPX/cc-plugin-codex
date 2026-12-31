@@ -42,7 +42,11 @@ Main-thread routing rules:
 - If neither flag is present and the request looks complicated, open-ended, multi-step, or likely to keep Claude Code running for a while, prefer background execution for the subagent.
 - This size-and-scope heuristic belongs to the main Codex thread. The child subagent does not get to override it.
 - If `--resume` or `--resume-last` is present without `--wait`, and the new instruction is substantial, open-ended, or likely to take more than a quick follow-up, the main thread should usually prefer background execution for the subagent. Keep that as a parent-side choice only. Do not inject `--background` into the child request or the companion command.
-- Default to `--write` unless the user explicitly wants read-only behavior or only review, diagnosis, or research without edits.
+- Tasks are read-only by default. Add `--write` only when the user passed it or the user's request explicitly asks for edits, for example "fix", "implement", "refactor", or "apply the top fix". A diagnosis, an investigation, a question, or an unclear request does not ask for edits.
+- A read-only task has the same protection as a review: no shell, no project settings, and no project `CLAUDE.md` files. It cannot run tests or other commands.
+- A resumed task does not keep write access. Apply the same rule to the new instruction.
+- `--write` runs Claude Code with `bypassPermissions`: Claude Code edits files, runs commands, and uses the configured tools without permission prompts. The OS sandbox limits the files that shell commands can write. It does not block network access in this mode. File edit tools, hooks, and MCP servers run outside the sandbox.
+- If the sandbox is unavailable, a write task stops with an error. Return that error unchanged. Do not retry with weaker isolation, and do not do the edits outside the sandbox.
 - If `--resume` or `--resume-last` is present, continue the latest tracked Claude Code task. If `--fresh` is present, start a new task.
 - If none of `--resume`, `--resume-last`, or `--fresh` is present, first run:
   `node "<plugin-root>/scripts/claude-companion.mjs" session-routing-context --json`

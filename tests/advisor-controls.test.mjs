@@ -329,8 +329,9 @@ describe("task advisor policy", () => {
     }
     assert.equal(readLines(testEnv.invokeLog).some((args) => args.includes("--help")), false);
     assert.equal(turnsOf(testEnv).length, 0);
-    // Keyword policies need no capability, so an old CLI still runs them.
-    assert.equal(task(testEnv, ["--fresh", "--advisor", "off"], { FAKE_VERSION: "2.1.100 (Claude Code)" }).disable, "1");
+    // Keyword policies need no advisor capability, only the general task minimum.
+    expectRefusal(testEnv, taskArgs(testEnv, ["--fresh", "--write", "--advisor", "off"]), { FAKE_VERSION: "2.1.320 (Claude Code)" }, /CLAUDE_WRITE_UNSUPPORTED/);
+    assert.equal(task(testEnv, ["--fresh", "--write", "--advisor", "off"]).disable, "1");
   });
 
   it("releases an explicit job reservation when the advisor is refused", () => {
@@ -432,8 +433,8 @@ describe("resume policy", () => {
     const testEnv = createEnvironment();
     task(testEnv, ["--fresh", "--advisor", "fable"]);
     expectRefusal(testEnv, taskArgs(testEnv, ["--resume"]), { FAKE_VERSION: "2.1.292 (Claude Code)" }, /2\.1\.293/);
-    // The operator can reset the policy explicitly on the same old CLI.
-    assert.equal(advisorArg(task(testEnv, ["--resume", "--advisor", "inherit"], { FAKE_VERSION: "2.1.292 (Claude Code)" })), null);
+    // The operator can reset the policy explicitly.
+    assert.equal(advisorArg(task(testEnv, ["--resume", "--write", "--advisor", "inherit"])), null);
   });
 });
 
