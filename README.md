@@ -84,7 +84,7 @@ Open Codex and run:
 $cc:setup
 ```
 
-All checks should pass. If any fail, `$cc:setup` tells you what to fix.
+If a check fails, `$cc:setup` tells you what to fix. After a new install, the hook trust check fails until you review and approve this plugin's hooks in `/hooks`.
 
 ### 3. Try It
 
@@ -150,7 +150,7 @@ JSON task and review results keep `requestedModel` as the forwarded alias or ful
 
 For model qualification, compare `--model claude-opus-5-5 --effort medium` against `high` and `xhigh`, and `--model claude-fable-5-1 --effort high` against `xhigh` on identical tasks. Defaults remain unchanged until local quality and latency measurements justify a change. See Anthropic's [Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5) and [Fable 5.1](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-1) prompting guides.
 
-Protected reviews require Claude Code 2.1.321 or later. The plugin refuses older or unverified versions before it starts a review.
+Protected reviews and rescue tasks require Claude Code 2.1.321 or later. The plugin refuses older or unverified versions before it starts Claude Code.
 
 Scope `auto` (the default) inspects `git status` and chooses between working-tree and branch automatically.
 
@@ -263,7 +263,7 @@ $cc:rescue --model sonnet --effort medium investigate the flaky test
 | `--resume` | Continue the most recent Claude Code task |
 | `--resume-last` | Alias for `--resume` |
 | `--fresh` | Force a new task (don't resume) |
-| `--write` | Allow file edits (default) |
+| `--write` | Allow file edits. The default is read-only. See [Write access](#write-access) |
 | `--model <model>` | Claude model (`opus`, `sonnet`, `haiku`, `fable`, or full ID; defaults to `opus`). Aliases are resolved by Claude Code; a full ID pins a version. |
 | `--effort <level>` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max` (default: `xhigh` for opus, `high` for sonnet, unset for haiku and fable; explicit Fable effort such as `medium` is supported) |
 | `--advisor <policy>` | Advisor policy for this task: `inherit`, `off`, or a model alias or ID (default: `inherit`). See [Advisor policy](#advisor-policy). Omit it on `--resume` to keep the original policy. |
@@ -272,6 +272,16 @@ $cc:rescue --model sonnet --effort medium investigate the flaky test
 | `--view-state defer` | Leave the terminal outcome unread for later inspection |
 | `--wait-timeout-ms <ms>` | Foreground observer timeout before returning a retrievable job |
 | `--timeout-ms <ms>` | Deprecated alias for `--wait-timeout-ms` |
+
+#### Write access
+
+Rescue tasks are read-only by default. A read-only task has the same protection as a review. It can read files, search the web, and use the bundled read-only git MCP. It has no shell and no subagents, and it uses no other MCP servers. It does not load project settings or project `CLAUDE.md` files, but it keeps the project `deny` and `ask` rules. Read-only tasks need Claude Code 2.1.321 or later.
+
+The skill adds `--write` only when your request explicitly asks for edits, for example "fix" or "implement". You can also pass `--write` yourself. A resumed task does not keep write access.
+
+A write task runs Claude Code with `bypassPermissions`. Claude Code then edits files, runs commands, and uses the configured tools without permission prompts. The OS sandbox limits the files that shell commands can write. It does not block network access in this mode. File edit tools, hooks, and MCP servers run outside the sandbox.
+
+Write tasks also need Claude Code 2.1.321 or later. A write task starts at the repository root and does not apply `deny` rules from the settings of a subdirectory. It does not start if a project settings file at the root is not valid JSON or has a malformed permission rule, because Claude Code would skip that file or rule. The plugin does not detect every mistake: with a misspelled tool name, a rule matches nothing, and a value of the wrong type can make Claude Code skip the whole file. A lower-case rule such as `read(./.env)` can possibly be skipped too. A write task then runs without that `deny` rule, so check your settings with `claude doctor`. If the sandbox is unavailable, the write task stops with an error and does not run without the sandbox. Native Windows has no sandbox, so use WSL2 there. Linux and WSL2 need the `bubblewrap` and `socat` packages.
 
 **Resume behavior:** If you don't pass `--resume` or `--fresh`, rescue checks for a resumable Claude session and asks once whether to continue or start fresh. Your phrasing guides the recommendation — "continue the last run" → resume, "start over" → fresh.
 
@@ -339,8 +349,10 @@ $cc:setup --disable-review-gate     # turn it off
 $cc:setup --stop-review-advisor fable  # advisor policy of the stop-time review: inherit, off, or alias/ID
 ```
 
-Setup checks Claude Code availability, native plugin hook feature gates, review-gate state, and the stop-review advisor policy. `--check` reports required repairs without changing config or hook trust. `--check` rejects `--stop-review-advisor` before it makes any change. Setup reports an invalid stored advisor value instead of treating it as `inherit`, and it explains the Claude Code 2.1.293 prerequisite when the configured value is an alias or model ID and the installed CLI is older or unverifiable. The write still succeeds, because you can update Claude Code later. Run `$cc:setup --stop-review-advisor inherit` to repair a malformed value. If Claude Code isn't installed, setup offers to install it.
-This is also the repair path for marketplace-installed copies of the plugin: `$cc:setup` installs or refreshes the stable hook launcher, confirms `[features].hooks = true`, then trusts this plugin's current native hook hashes.
+Setup checks Claude Code availability, native plugin hook feature gates, review-gate state, and the stop-review advisor policy. `--check` reports required repairs and hooks that need review without changing config. `--check` rejects `--stop-review-advisor` before it makes any change. Setup reports an invalid stored advisor value instead of treating it as `inherit`, and it explains the Claude Code 2.1.293 prerequisite when the configured value is an alias or model ID and the installed CLI is older or unverifiable. The write still succeeds, because you can update Claude Code later. Run `$cc:setup --stop-review-advisor inherit` to repair a malformed value. If Claude Code isn't installed, setup offers to install it.
+This is also the repair path for marketplace-installed copies of the plugin: `$cc:setup` installs or refreshes the stable hook launcher and confirms `[features].hooks = true`.
+
+Setup never approves hooks. It lists this plugin's hooks that Codex reports as `untrusted` or `modified`. Codex skips these hooks until you approve them. To approve them, open `/hooks` in Codex, review each hook, and trust the ones that you expect. A plugin update can change a hook, and Codex then asks for a new review.
 
 ## Background Jobs
 
@@ -383,6 +395,7 @@ The review gate is an **optional** `Stop` hook. In Codex, `Stop` fires when an a
 
 - Claude returns `ALLOW:` → the turn ends normally.
 - Claude returns `BLOCK:` → the turn end is rejected and Codex keeps working on the reported issues.
+- Only a verdict at the start of the first line counts. For any other answer, the gate rejects the turn end.
 
 Long inline `BLOCK` reasons keep a prefix of 1500 Unicode code points (including any running-task note), followed by `…` and a reference to the full `stop-review-last.json` snapshot, which always keeps the complete reason, raw Claude output, stderr, and running-task note; `stop-review-history.jsonl` keeps recent full records.
 
@@ -438,7 +451,7 @@ Then run:
 $cc:setup
 ```
 
-Marketplace/plugin install places the plugin under Codex's plugin cache. `$cc:setup` verifies Claude Code, installs or refreshes the stable hook launcher, confirms `[features].hooks = true`, and trusts the current `hooks/hooks.json` hook hashes.
+Marketplace/plugin install places the plugin under Codex's plugin cache. `$cc:setup` verifies Claude Code, installs or refreshes the stable hook launcher, confirms `[features].hooks = true`, and lists hooks that need your review in `/hooks`.
 
 ### Upstream Sendbird build
 
@@ -459,6 +472,8 @@ After install, run:
 $cc:setup
 ```
 
+Then open `/hooks` in Codex to review and approve the plugin hooks.
+
 The helper adds the configured marketplace, installs `cc` through Codex app-server, enables native hook feature gates, and removes stale global hook entries from older installs.
 
 ### Shell script (POSIX-only)
@@ -474,6 +489,8 @@ After install, run:
 ```text
 $cc:setup
 ```
+
+Then open `/hooks` in Codex to review and approve the plugin hooks.
 
 ### Update
 
@@ -553,7 +570,7 @@ claude auth login
 Re-run install and restart Codex. This plugin expects Codex plugin support and no longer installs local skill-wrapper fallbacks.
 
 **Hooks not firing**
-Check that `hooks = true` is set in `~/.codex/config.toml` under `[features]`. Run `$cc:setup` to verify and auto-repair the stable launcher, feature gate, and this plugin's hook trust hashes, then restart Codex if the flag was just changed.
+Check that `hooks = true` is set in `~/.codex/config.toml` under `[features]`. Run `$cc:setup` to verify and auto-repair the stable launcher and feature gate, then restart Codex if the flag was just changed. If setup reports untrusted or modified hooks, open `/hooks` in Codex, then review and approve them.
 
 **A background job finished but I did not get the result nudge**
 Use:

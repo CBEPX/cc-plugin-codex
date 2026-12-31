@@ -202,6 +202,19 @@ test("review and rescue skills retain negative routing guards", () => {
   );
 });
 
+test("rescue is read-only unless the user explicitly asks for edits", () => {
+  for (const relativePath of ["skills/rescue/SKILL.md", "internal-skills/cli-runtime/runtime.md"]) {
+    const contract = read(relativePath);
+    assert.doesNotMatch(contract, /Default to `--write`/i, relativePath);
+    assertIncludesAll(
+      contract,
+      ["Tasks are read-only by default", "explicitly asks for edits", "bypassPermissions"],
+      relativePath
+    );
+  }
+  assert.doesNotMatch(read("README.md"), /Allow file edits \(default\)/);
+});
+
 test("rescue keeps host execution controls out of the companion task", () => {
   const rescue = read("skills/rescue/SKILL.md");
   const metadata = frontmatter(rescue, "rescue");
@@ -306,7 +319,7 @@ test("setup keeps native hook repair in the companion flow", () => {
       "`--check` is read-only",
       "stable hook launcher",
       "[features].hooks",
-      "native hook trust hashes",
+      "only a person can approve them",
     ],
     "setup"
   );

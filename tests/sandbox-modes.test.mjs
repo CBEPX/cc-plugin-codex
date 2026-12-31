@@ -10,8 +10,6 @@ import path from "node:path";
 
 import {
   buildArgs,
-  SANDBOX_READ_ONLY_BASH_TOOLS,
-  SANDBOX_READ_ONLY_TOOLS,
   SANDBOX_REVIEW_TOOLS,
   SANDBOX_STOP_REVIEW_TOOLS,
   SANDBOX_TEMP_DIR,
@@ -75,7 +73,7 @@ describe("buildArgs read-only mode", () => {
   const args = buildArgs("test prompt", {
     outputFormat: "stream-json",
     permissionMode: "dontAsk",
-    allowedTools: SANDBOX_READ_ONLY_TOOLS,
+    allowedTools: SANDBOX_REVIEW_TOOLS,
     settingsFile,
   });
 
@@ -89,32 +87,7 @@ describe("buildArgs read-only mode", () => {
 
   it("includes every read-only tool via --allowedTools", () => {
     const tools = argsAllowedTools(args);
-    assert.deepEqual(tools, SANDBOX_READ_ONLY_TOOLS);
-    assert.equal(tools.length, SANDBOX_READ_ONLY_TOOLS.length);
-  });
-
-  it("includes read-only Git Bash patterns instead of a wildcard git shell", () => {
-    const tools = argsAllowedTools(args);
-    assert.ok(tools.includes("Read"));
-    assert.ok(tools.includes("Glob"));
-    assert.ok(tools.includes("Grep"));
-    for (const pattern of SANDBOX_READ_ONLY_BASH_TOOLS) {
-      assert.ok(tools.includes(pattern), `missing ${pattern}`);
-    }
-    assert.ok(!tools.includes("Bash(git:*)"));
-    assert.ok(tools.includes("WebSearch"));
-    assert.ok(tools.includes("WebFetch"));
-    assert.ok(tools.includes("Agent(explore,plan)"));
-  });
-
-  it("does NOT include Write, Edit, Bash (unrestricted), Agent (unrestricted), Skill, MCP", () => {
-    const tools = argsAllowedTools(args);
-    assert.ok(!tools.includes("Write"));
-    assert.ok(!tools.includes("Edit"));
-    assert.ok(!tools.includes("Bash"));
-    assert.ok(!tools.includes("Agent"));
-    assert.ok(!tools.includes("Skill"));
-    assert.ok(!tools.some((t) => t.startsWith("mcp__")));
+    assert.deepEqual(tools, SANDBOX_REVIEW_TOOLS);
   });
 
   it("includes stream-json format flags", () => {
@@ -283,6 +256,8 @@ describe("sandbox settings content", () => {
     const s = SANDBOX_SETTINGS["workspace-write"];
     assert.equal(s.sandbox.enabled, true);
     assert.equal(s.sandbox.autoAllowBashIfSandboxed, true);
+    assert.equal(s.sandbox.failIfUnavailable, true);
+    assert.equal(s.sandbox.allowUnsandboxedCommands, false);
     assert.deepEqual(s.sandbox.filesystem.allowWrite, [".", SANDBOX_TEMP_DIR]);
     assert.deepEqual(s.sandbox.network.allowedDomains, []);
   });
@@ -302,26 +277,10 @@ describe("sandbox settings content", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. Mode consistency — read-only is the same for task/review/adversarial
+// 5. Mode consistency
 // ---------------------------------------------------------------------------
 
 describe("mode consistency", () => {
-  it("SANDBOX_READ_ONLY_TOOLS includes the explicit read-only git Bash subset", () => {
-    for (const pattern of SANDBOX_READ_ONLY_BASH_TOOLS) {
-      assert.ok(SANDBOX_READ_ONLY_TOOLS.includes(pattern));
-    }
-  });
-
-  it("read-only tools are read-only (no Write, Edit, Bash full)", () => {
-    const writeTools = ["Write", "Edit", "Bash", "NotebookEdit", "Skill"];
-    for (const t of writeTools) {
-      assert.ok(
-        !SANDBOX_READ_ONLY_TOOLS.includes(t),
-        `${t} should not be in read-only tools`
-      );
-    }
-  });
-
   it("workspace-write mode uses no allowedTools (verified via buildArgs)", () => {
     const args = buildArgs("p", { permissionMode: "bypassPermissions" });
     assert.equal(argsAllowedTools(args).length, 0);

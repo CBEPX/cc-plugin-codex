@@ -24,8 +24,6 @@ import {
   VALID_EFFORTS,
   DEFAULT_MODEL,
   DEFAULT_EFFORT_BY_MODEL,
-  SANDBOX_READ_ONLY_BASH_TOOLS,
-  SANDBOX_READ_ONLY_TOOLS,
   SANDBOX_TEMP_DIR,
   SANDBOX_SETTINGS,
   MAX_STREAM_PARSER_UNKNOWN_EVENTS,
@@ -1754,9 +1752,9 @@ describe("runClaudeTurn", () => {
       assert.equal(optionValue(userMcp, "--tools"), "Read,Glob,Grep,WebSearch,WebFetch");
       assert.ok(userMcp.includes("mcp__context7__resolve-library-id"));
 
-      const legacy = await reviewArgs({ allowedTools: SANDBOX_READ_ONLY_TOOLS });
-      assert.equal(optionValue(legacy, "--tools"), "Read,Glob,Grep,Bash,WebSearch,WebFetch,Agent");
-      assert.ok(legacy.includes("Bash(git diff:*)"));
+      const patterns = await reviewArgs({ allowedTools: ["Read", "Bash(git diff:*)", "Bash(git log:*)"] });
+      assert.equal(optionValue(patterns, "--tools"), "Read,Bash");
+      assert.ok(patterns.includes("Bash(git diff:*)"));
 
       const mcpOnly = await reviewArgs({ allowedTools: ["mcp__gitReview__diff"] });
       assert.equal(optionValue(mcpOnly, "--tools"), "");
@@ -2887,30 +2885,6 @@ describe("buildArgs", () => {
 });
 
 // ===========================================================================
-// SANDBOX_READ_ONLY_TOOLS constant
-// ===========================================================================
-
-describe("SANDBOX_READ_ONLY_TOOLS", () => {
-  it("contains Read", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("Read")));
-  it("contains Glob", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("Glob")));
-  it("contains Grep", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("Grep")));
-  it("contains explicit read-only git Bash patterns", () => {
-    for (const pattern of SANDBOX_READ_ONLY_BASH_TOOLS) {
-      assert.ok(SANDBOX_READ_ONLY_TOOLS.includes(pattern));
-    }
-    assert.ok(!SANDBOX_READ_ONLY_TOOLS.includes("Bash(git:*)"));
-  });
-  it("contains WebSearch", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("WebSearch")));
-  it("contains WebFetch", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("WebFetch")));
-  it("contains Agent(explore,plan)", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.includes("Agent(explore,plan)")));
-  it("has room for the explicit git allowlist", () => assert.ok(SANDBOX_READ_ONLY_TOOLS.length > 7));
-  it("does not contain Write or Edit", () => {
-    assert.ok(!SANDBOX_READ_ONLY_TOOLS.includes("Write"));
-    assert.ok(!SANDBOX_READ_ONLY_TOOLS.includes("Edit"));
-  });
-});
-
-// ===========================================================================
 // SANDBOX_SETTINGS constant
 // ===========================================================================
 
@@ -3730,12 +3704,19 @@ describe("relative project rule pinning", () => {
     }
   });
 
+  it("names the directory and the rule when the anchor contains glob characters", () => {
+    assert.throws(() => pinToAnchor(relativeRead, "/home/dev/repo/app/[slug]"), {
+      code: "PROJECT_SETTINGS_UNSUPPORTED",
+      message: /\/home\/dev\/repo\/app\/\[slug\]: .*rule "Read\(\.\/secret\.txt\)" cannot be pinned/,
+    });
+  });
+
   it("leaves rules that need no pinning alone, whatever the anchor", () => {
     for (const rule of [
-      { tool: "Read", specifier: "//etc/passwd" },
-      { tool: "Read", specifier: "~/.ssh/**" },
-      { tool: "Bash", specifier: "rm -rf" },
-      { tool: "WebFetch", specifier: undefined },
+      { tool: "Read", specifier: "//etc/passwd", rule: "Read(//etc/passwd)" },
+      { tool: "Read", specifier: "~/.ssh/**", rule: "Read(~/.ssh/**)" },
+      { tool: "Bash", specifier: "rm -rf", rule: "Bash(rm -rf)" },
+      { tool: "WebFetch", specifier: undefined, rule: "WebFetch" },
     ]) {
       assert.equal(pinToAnchor(rule, "C:\\Users\\dev\\repo"), null);
     }

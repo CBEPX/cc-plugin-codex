@@ -12,7 +12,7 @@
  * 1. Check config.stopReviewGate — if disabled -> exit 0.
  * 2. If Claude Code is not ready, log setup guidance and allow stop to continue.
  * 3. Run a targeted stop-time review of the previous Codex response.
- * 4. Parse ALLOW:/BLOCK: from Claude's output.
+ * 4. Parse ALLOW:/BLOCK: from the start of the first line of Claude's output.
  * 5. If the review returns BLOCK, reject the stop (the end of this assistant
  *    turn; SessionEnd is a separate lifecycle hook). The emitted reason is
  *    bounded; the full reason stays in the stop-review-last.json snapshot.
@@ -127,8 +127,13 @@ function buildStopReviewPrompt(input = {}) {
 // Output parsing
 // ---------------------------------------------------------------------------
 
-function parseStopReviewOutput(rawOutput) {
-  const text = String(rawOutput ?? "").trim();
+// Markdown markers may surround BLOCK:. ALLOW: gets no such tolerance.
+const MARKED_BLOCK_RE = /^[\s>#*_~`+-]*BLOCK:[*_~`]*/;
+
+/** `streamedText` is the last streamed message. The final result can be only its tail. */
+function parseStopReviewOutput(finalText, streamedText) {
+  const streamed = String(streamedText ?? "").trim();
+  const text = String(finalText ?? "").trim() || streamed;
   if (!text) {
     return {
       ok: false,
@@ -139,42 +144,25 @@ function parseStopReviewOutput(rawOutput) {
     };
   }
 
-  const firstLine = text.split(/\r?\n/, 1)[0].trim();
-  const allowIndex = text.indexOf("ALLOW:");
-  const blockIndex = text.indexOf("BLOCK:");
-  const markerIndex =
-    allowIndex === -1
-      ? blockIndex
-      : blockIndex === -1
-        ? allowIndex
-        : Math.min(allowIndex, blockIndex);
-  const contractText = markerIndex >= 0 ? text.slice(markerIndex).trim() : text;
-  const contractFirstLine = contractText.split(/\r?\n/, 1)[0].trim();
+  // Fail closed: a BLOCK line in either text blocks, and only the first line of
+  // the final result can allow. The rest can quote untrusted text.
+  const blockLine = `${text}\n${streamed}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => MARKED_BLOCK_RE.test(line));
+  if (blockLine) {
+    const reason = blockLine.replace(MARKED_BLOCK_RE, "").trim() || text;
+    return {
+      ok: false,
+      rawOutput: text,
+      firstLine: blockLine,
+      reason: `Claude Code stop-time review found issues that still need fixes before this turn can end: ${reason}`
+    };
+  }
 
+  const firstLine = text.split(/\r?\n/, 1)[0].trim();
   if (firstLine.startsWith("ALLOW:")) {
     return { ok: true, reason: null, rawOutput: text, firstLine };
-  }
-  if (firstLine.startsWith("BLOCK:")) {
-    const reason = firstLine.slice("BLOCK:".length).trim() || text;
-    return {
-      ok: false,
-      rawOutput: text,
-      firstLine,
-      reason: `Claude Code stop-time review found issues that still need fixes before this turn can end: ${reason}`
-    };
-  }
-  if (contractFirstLine.startsWith("ALLOW:")) {
-    return { ok: true, reason: null, rawOutput: text, firstLine: contractFirstLine };
-  }
-  if (contractFirstLine.startsWith("BLOCK:")) {
-    const reason =
-      contractFirstLine.slice("BLOCK:".length).trim() || contractText;
-    return {
-      ok: false,
-      rawOutput: text,
-      firstLine: contractFirstLine,
-      reason: `Claude Code stop-time review found issues that still need fixes before this turn can end: ${reason}`
-    };
   }
 
   return {
@@ -231,7 +219,8 @@ async function runStopReview(cwd, input = {}, onSpawn = undefined, advisor = und
     }
 
     return {
-      ...parseStopReviewOutput(result.result),
+      ...parseStopReviewOutput(result.terminalResultText, result.lastMessageText),
+      rawOutput: String(result.result ?? "").trim(),
       claudeStatus: result.status ?? null,
       claudeExitCode: Number.isInteger(result.exitCode) ? result.exitCode : null,
       claudeWarning: result.warning ?? null,

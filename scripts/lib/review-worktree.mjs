@@ -211,7 +211,7 @@ function projectSettingsUnsupported(file, reason) {
   return Object.assign(
     new Error(
       `PROJECT_SETTINGS_UNSUPPORTED: ${file}: ${reason}. ` +
-        "The review did not start because this project permission protection could not be preserved in an isolated review. " +
+        "The run did not start because this project permission protection could not be preserved. " +
         "Do not edit or remove project permission rules to pass this check; changing that policy is a human decision."
     ),
     { code: "PROJECT_SETTINGS_UNSUPPORTED" }
@@ -235,7 +235,8 @@ function projectSettingsDirs(dir) {
   return dirs;
 }
 
-function readRestrictionRules(file) {
+/** `loadedByClaude`: accept what Claude Code itself applies when it loads the file. */
+function readRestrictionRules(file, loadedByClaude = false) {
   let stat;
   try {
     stat = fs.statSync(file);
@@ -247,7 +248,10 @@ function readRestrictionRules(file) {
 
   let settings;
   try {
-    settings = JSON.parse(fs.readFileSync(file, "utf8"));
+    // Claude Code accepts a byte order mark here.
+    const text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    if (!text.trim()) return [];
+    settings = JSON.parse(text);
   } catch {
     throw projectSettingsUnsupported(file, "is not valid JSON");
   }
@@ -269,6 +273,7 @@ function readRestrictionRules(file) {
     }
     if (IGNORED_PERMISSION_KEYS.has(key)) continue;
     if (key !== "deny" && key !== "ask") {
+      if (loadedByClaude) continue;
       throw projectSettingsUnsupported(file, `permissions.${key} is not supported`);
     }
     if (!Array.isArray(value)) {
@@ -287,7 +292,7 @@ function readRestrictionRules(file) {
       }
       // Negation only cancels rules from its own source; flattening sources
       // into one CLI list would change what it cancels.
-      if (specifier?.startsWith("!")) {
+      if (specifier?.startsWith("!") && !loadedByClaude) {
         throw projectSettingsUnsupported(file, `permissions.${key} negated rule ${JSON.stringify(rule)} is not supported`);
       }
       rules.push({ tool, specifier, rule });
@@ -296,8 +301,20 @@ function readRestrictionRules(file) {
   return rules;
 }
 
+/**
+ * Refuse a write task when a project settings file is broken. Claude Code loads
+ * these files itself in a write task, but a `-p` run skips a broken file or rule.
+ */
+export function assertProjectRulesLoad(cwd) {
+  for (const dir of new Set(projectSettingsDirs(cwd))) {
+    for (const name of PROJECT_SETTINGS_FILES) {
+      readRestrictionRules(path.join(dir, ".claude", name), true);
+    }
+  }
+}
+
 /** `//`-anchored copy of a cwd-relative Read/Edit rule, widened to any depth under `anchor`. */
-export function pinToAnchor({ tool, specifier }, anchor) {
+export function pinToAnchor({ tool, specifier, rule }, anchor) {
   if (
     (tool !== "Read" && tool !== "Edit") ||
     specifier === undefined ||
@@ -317,7 +334,7 @@ export function pinToAnchor({ tool, specifier }, anchor) {
   if (/[*?[\]!]/.test(anchor)) {
     throw projectSettingsUnsupported(
       anchor,
-      "the original checkout path contains glob characters, so its relative rules cannot be pinned"
+      `the original checkout path contains glob characters, so its relative rule ${JSON.stringify(rule)} cannot be pinned`
     );
   }
   return `${tool}(/${anchor}/**/${specifier.replace(/^\.?\//, "")})`;

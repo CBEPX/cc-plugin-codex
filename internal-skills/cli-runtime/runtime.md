@@ -42,7 +42,8 @@ Routing controls:
 - Never call `task-resume-candidate` from the rescue forwarder.
 
 Task defaults:
-- Default to `--write` unless the user explicitly wants read-only behavior or only review, diagnosis, or research without edits.
+- Tasks are read-only by default. Add `--write` only when the user passed it or the user's request explicitly asks for edits, for example "fix", "implement", "refactor", or "apply the top fix". A diagnosis, an investigation, a question, or an unclear request does not ask for edits.
+- `--write` runs Claude Code with `bypassPermissions`. If the sandbox is unavailable, the task stops with an error. Return that error unchanged and do not retry.
 - Preserve the user's task text apart from stripping routing flags.
 - Copy the resolved task text byte-for-byte into the command. Do not append a period or other terminal punctuation, add quotes, or change a leading slash command such as `/simplify`.
 - Run the `task` command once with its `--job-id`. After a failure, treat the id as spent: the companion may already have released it. Do not run the command again with the same id. Return the failure; the parent reserves a new id before any retry.

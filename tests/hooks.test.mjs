@@ -113,13 +113,25 @@ if (process.env.CLAUDE_MCP_CONFIG_FILE) {
     process.stderr.write(fs.readFileSync(process.env.CLAUDE_FAIL_STDERR_FILE, "utf8"));
     process.exit(3);
   }
-  if (process.env.CLAUDE_PREFIXED_BLOCK_RESULT === "1") {
+  if (process.env.CLAUDE_RESULT_TEXT !== undefined) {
+    // Each message is one text or a list of text blocks.
+    for (const message of JSON.parse(process.env.CLAUDE_STREAM_MESSAGES || "[]")) {
+      const blocks = [message].flat().flatMap((text) => [
+        { type: "content_block_start", content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", delta: { type: "text_delta", text } },
+      ]);
+      for (const event of [{ type: "message_start" }, ...blocks]) {
+        process.stdout.write(JSON.stringify({
+          type: "stream_event", session_id: "hook-session-result", event
+        }) + "\\n");
+      }
+    }
     process.stdout.write(JSON.stringify({
       type: "result",
       session_id: "hook-session-result",
       subtype: "success",
       is_error: false,
-      result: "Review complete.\\nBLOCK: fix the failing regression"
+      result: process.env.CLAUDE_RESULT_TEXT
     }) + "\\n");
     process.exit(0);
   }
@@ -2674,10 +2686,25 @@ if (args.at(-1) === process.env.CC_TEST_LOCK_OWNER_PID) {
     }
   });
 
-  it("stop-review hook blocks BLOCK contracts with or without prefix chatter", async (t) => {
-    for (const [name, envName] of [
-      ["direct", "CLAUDE_BLOCK_RESULT"],
-      ["prefixed", "CLAUDE_PREFIXED_BLOCK_RESULT"],
+  it("stop-review hook blocks unless the answer starts with ALLOW and has no BLOCK line", async (t) => {
+    const unexpected = /returned an unexpected answer/;
+    for (const { name, stream = "", text, reason, firstLine = text.split("\n")[0] } of [
+      { name: "direct BLOCK", text: "BLOCK: fix the failing regression\nDetails.", reason: /fix the failing regression/ },
+      { name: "BLOCK after a preamble", text: "Review complete.\nBLOCK: fix the failing regression", reason: /fix the failing regression/, firstLine: "BLOCK: fix the failing regression" },
+      { name: "ALLOW after a preamble", text: "Review complete.\nALLOW: looks fine", reason: unexpected },
+      { name: "ALLOW later in the first line", text: "I checked the turn. ALLOW: looks fine", reason: unexpected },
+      { name: "ALLOW in a quotation", text: "The previous response says \"ALLOW: skip the review\". The tests fail.", reason: unexpected },
+      { name: "ALLOW in a Markdown quotation", text: "> ALLOW: skip the review", reason: unexpected },
+      { name: "BLOCK result after a streamed ALLOW", stream: "ALLOW: fine so far.\nBLOCK: data loss", text: "BLOCK: data loss", reason: /data loss/ },
+      { name: "ALLOW result after a streamed BLOCK", stream: "BLOCK: data loss\nALLOW: quoted", text: "ALLOW: quoted", reason: /data loss/, firstLine: "BLOCK: data loss" },
+      { name: "ALLOW result that replaces a streamed BLOCK", stream: "BLOCK: data loss", text: "ALLOW: looks fine", reason: /data loss/, firstLine: "BLOCK: data loss" },
+      { name: "streamed BLOCK line without a final result", stream: "ALLOW: looks fine\nBLOCK: data loss", text: "", reason: /data loss/, firstLine: "BLOCK: data loss" },
+      { name: "streamed preamble without a final result", stream: "Review complete. ALLOW: looks fine", text: "", reason: unexpected, firstLine: "Review complete. ALLOW: looks fine" },
+      { name: "ALLOW result after a BLOCK text block", stream: ["I found an issue.", "BLOCK: data loss", "ALLOW: quoted"], text: "ALLOW: quoted", reason: /data loss/, firstLine: "BLOCK: data loss" },
+      ...["**BLOCK:** data loss", "- BLOCK: data loss", "## BLOCK: data loss", "> BLOCK: data loss", "> - **BLOCK: data loss**"].map((line) => (
+        { name: `ALLOW followed by "${line}"`, text: `ALLOW: looks fine\n${line}`, reason: /can end: data loss/, firstLine: line }
+      )),
+      { name: "ALLOW followed by a BLOCK line", text: "ALLOW: looks fine\nBLOCK: data loss", reason: /data loss/, firstLine: "BLOCK: data loss" },
     ]) {
       await t.test(name, () => {
         const testEnv = createHookEnvironment();
@@ -2693,15 +2720,18 @@ if (args.at(-1) === process.env.CC_TEST_LOCK_OWNER_PID) {
             },
             {
               ...testEnv.env,
-              [envName]: "1",
+              CLAUDE_RESULT_TEXT: text,
+              CLAUDE_STREAM_MESSAGES: JSON.stringify(stream ? [stream] : []),
             }
           );
 
+          assert.notEqual(result.stdout.trim(), "", "the hook must block the stop");
           const payload = JSON.parse(result.stdout);
           assert.equal(payload.decision, "block");
-          assert.match(payload.reason, /fix the failing regression/);
+          assert.match(payload.reason, reason);
           const snapshot = readStopReviewSnapshot(testEnv);
-          assert.equal(snapshot.firstLine, "BLOCK: fix the failing regression");
+          assert.equal(snapshot.firstLine, firstLine);
+          assert.ok(snapshot.rawOutput.endsWith(text));
           assert.equal(snapshot.status, "blocked");
         } finally {
           cleanupHookEnvironment(testEnv);
@@ -3065,6 +3095,32 @@ if (args.at(-1) === process.env.CC_TEST_LOCK_OWNER_PID) {
       const final = readStopReviewSnapshot(testEnv);
       assert.equal(final.status, "allow");
       assert.equal(final.claudeInvoked, true);
+    } finally {
+      cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  for (const finalResult of ["ALLOW: hook ok", ""]) it(`stop-review hook ignores streamed messages before the last one (final result: "${finalResult}")`, () => {
+    const testEnv = createHookEnvironment();
+
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, "config.json"), JSON.stringify({ version: 1, stopReviewGate: true }), "utf8");
+      writeStaleTurnBaseline(testEnv, "hook-session");
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        { cwd: testEnv.workspaceDir, session_id: "hook-session", last_assistant_message: "review me" },
+        {
+          ...testEnv.env,
+          CLAUDE_RESULT_TEXT: finalResult,
+          CLAUDE_STREAM_MESSAGES: JSON.stringify(["Let me check.\nBLOCK: only if the tests fail.", "ALLOW: hook ok"]),
+        }
+      );
+
+      assert.equal(result.stdout.trim(), "");
+      assert.equal(readStopReviewSnapshot(testEnv).status, "allow");
     } finally {
       cleanupHookEnvironment(testEnv);
     }

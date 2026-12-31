@@ -42,7 +42,7 @@ const value = (flag) => {
   return index >= 0 ? args[index + 1] : null;
 };
 if (args[0] === "--version") {
-  process.stdout.write("2.1.90 (Claude Code)\\n");
+  process.stdout.write("2.1.321 (Claude Code)\\n");
 } else if (args[0] === "auth" && args[1] === "status") {
   process.stdout.write("authenticated\\n");
 } else {

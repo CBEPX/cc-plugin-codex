@@ -128,6 +128,14 @@ async function main() {
     promptIndex >= 0
       ? args.slice(promptIndex + 1).join(" ")
       : await readStdin();
+  if (process.env.CLAUDE_FAKE_SANDBOX_UNAVAILABLE === "1") {
+    const { sandbox } = JSON.parse(require("node:fs").readFileSync(getValue("--settings"), "utf8"));
+    if (sandbox.enabled && sandbox.failIfUnavailable) {
+      process.stderr.write("Error: sandbox required but unavailable\\n");
+      process.exitCode = 1;
+      return;
+    }
+  }
   const delay = Number((prompt.match(/\\bdelay=(\\d+)\\b/) || [])[1] || 80);
   if (process.env.CLAUDE_ARGS_FILE) {
     require("node:fs").writeFileSync(
@@ -1270,7 +1278,7 @@ describe("claude-companion integration", () => {
             ...testEnv.env,
             CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
             CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
-            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST: "1",
+            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST_CHECK: "1",
           },
         }
       );
@@ -1281,6 +1289,7 @@ describe("claude-companion integration", () => {
       assert.match(report.hooks.detail, /launcher/u);
       assert.equal(report.hookTrust.ready, false);
       assert.equal(report.hookTrust.pendingTrust, 1);
+      assert.ok(report.nextSteps.some((step) => /`\/hooks` in Codex/.test(step)));
       assert.deepEqual(report.actionsTaken, []);
       assert.equal(fs.readFileSync(configFile, "utf8"), originalConfig);
       assert.equal(report.diagnostics.configPath, configFile);
@@ -1290,6 +1299,44 @@ describe("claude-companion integration", () => {
       const requests = readJsonLines(fakeCodex.logPath);
       assert.ok(requests.some((request) => request.method === "hooks/list"));
       assert.ok(!requests.some((request) => request.method === "config/batchWrite"));
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("setup does not ask for approval of a hook that the user disabled", () => {
+    const testEnv = createTestEnvironment();
+    const hook = (name, enabled, trustStatus) => ({
+      key: `cc@sendbird:hooks/hooks.json:${name}:0:0`,
+      sourcePath: path.join(PROJECT_ROOT, "hooks", "hooks.json"),
+      source: "plugin",
+      pluginId: "cc@sendbird",
+      currentHash: `sha256:${name}`,
+      enabled,
+      trustStatus,
+    });
+    const fakeCodex = createFakeCodexAppServer(testEnv, [
+      hook("session_start", true, "trusted"),
+      hook("stop", false, "modified"),
+      hook("interrupt", false, "untrusted"),
+    ]);
+
+    try {
+      const report = runCompanionJson(
+        ["setup", "--cwd", testEnv.workspaceDir, "--check", "--json"],
+        {
+          env: {
+            ...testEnv.env,
+            CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
+            CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
+            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST_CHECK: "1",
+          },
+        }
+      );
+
+      assert.equal(report.hookTrust.ready, true);
+      assert.equal(report.hookTrust.detail, "native plugin hooks trusted (1), disabled (2)");
+      assert.equal(report.nextSteps.some((step) => /`\/hooks` in Codex/.test(step)), false);
     } finally {
       cleanupTestEnvironment(testEnv);
     }
@@ -1362,7 +1409,7 @@ describe("claude-companion integration", () => {
             ...testEnv.env,
             CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
             CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
-            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST: "1",
+            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST_CHECK: "1",
           },
         }
       );
@@ -1455,7 +1502,7 @@ describe("claude-companion integration", () => {
     }
   });
 
-  it("setup trusts current native plugin hooks through Codex hooks/list", () => {
+  it("setup reports untrusted and modified native plugin hooks and never writes hook trust", () => {
     const testEnv = createTestEnvironment();
     const projectAlias = path.join(testEnv.rootDir, "plugin-root-link");
     fs.symlinkSync(
@@ -1561,35 +1608,28 @@ describe("claude-companion integration", () => {
             ...testEnv.env,
             CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
             CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
-            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST: "1",
+            CC_PLUGIN_CODEX_FORCE_HOOK_TRUST_CHECK: "1",
           },
         }
       );
 
-      assert.equal(report.ready, true);
-      assert.equal(report.hookTrust.ready, true);
-      assert.equal(report.hookTrust.found, 3);
-      assert.equal(report.hookTrust.trusted, 2);
-      assert.match(report.hookTrust.detail, /trusted 2 native plugin hooks/i);
-
       const requests = readJsonLines(fakeCodex.logPath);
-      const writeRequest = requests.find((request) => request.method === "config/batchWrite");
-      assert.ok(writeRequest, "expected setup to write hook trust state");
-      assert.deepEqual(writeRequest.params.edits, [
-        {
-          keyPath: "hooks.state",
-          value: {
-            "cc@sendbird:hooks/hooks.json:session_start:0:0": {
-              trusted_hash: "sha256:session",
-            },
-            "cc@sendbird:hooks/hooks.json:stop:0:0": {
-              trusted_hash: "sha256:stop",
-            },
-          },
-          mergeStrategy: "upsert",
-        },
-      ]);
-      assert.equal(writeRequest.params.reloadUserConfig, true);
+      assert.ok(requests.some((request) => request.method === "hooks/list"));
+      assert.ok(!requests.some((request) => request.method.startsWith("config/")));
+      assert.doesNotMatch(
+        fs.readFileSync(path.join(testEnv.homeDir, ".codex", "config.toml"), "utf8"),
+        /trusted_hash/
+      );
+
+      assert.equal(report.ready, false);
+      assert.equal(report.hookTrust.ready, false);
+      assert.equal(report.hookTrust.found, 3);
+      assert.equal(report.hookTrust.pendingTrust, 2);
+      assert.match(report.hookTrust.detail, /session_start:0:0 \(untrusted\)/);
+      assert.match(report.hookTrust.detail, /stop:0:0 \(modified\)/);
+      assert.doesNotMatch(report.hookTrust.detail, /user_prompt_submit|outside|other@/);
+      assert.ok(!report.actionsTaken.some((action) => /trust/i.test(action)));
+      assert.ok(report.nextSteps.some((step) => /`\/hooks` in Codex/.test(step)));
     } finally {
       cleanupTestEnvironment(testEnv);
     }
@@ -1988,6 +2028,131 @@ describe("claude-companion integration", () => {
       assert.equal(args[args.indexOf("--permission-mode") + 1], "bypassPermissions");
       assert.ok(!args.includes("--allowedTools"));
       assert.ok(!args.includes("--prompt-file"));
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("gives fresh and resumed read-only tasks the review protections", () => {
+    const testEnv = createTestEnvironment();
+    const env = { ...testEnv.env, [SESSION_ID_ENV]: "session-read-only-protection" };
+
+    try {
+      const settingsDir = path.join(testEnv.workspaceDir, ".claude");
+      fs.mkdirSync(settingsDir);
+      fs.writeFileSync(
+        path.join(settingsDir, "settings.json"),
+        JSON.stringify({ permissions: { allow: ["Bash(*)"], deny: ["Read(./secret.txt)"] } }),
+        "utf8"
+      );
+      const invoke = (flag) => {
+        const invocationFile = path.join(testEnv.rootDir, "read-only-invocation.json");
+        const result = runCompanion(
+          ["task", "--cwd", testEnv.workspaceDir, flag, "--quiet-progress", "inspect delay=20"],
+          { env: { ...env, CLAUDE_INVOCATION_FILE: invocationFile } }
+        );
+        assert.match(result.stdout, /completed:inspect/);
+        return JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+      };
+      const fresh = invoke("--fresh");
+      const resumed = invoke("--resume");
+
+      assert.deepEqual(optionValues(resumed.args, "--resume"), [fresh.sessionId]);
+      for (const { args, mcpConfig } of [fresh, resumed]) {
+        assert.deepEqual(optionValues(args, "--permission-mode"), ["dontAsk"]);
+        assert.deepEqual(optionValues(args, "--setting-sources"), ["user"]);
+        assert.deepEqual(optionValues(args, "--tools"), ["Read,Glob,Grep,WebSearch,WebFetch"]);
+        assert.deepEqual(optionValues(args, "--disallowedTools"), ["Read(./secret.txt)"]);
+        assert.ok(args.includes("--strict-mcp-config"));
+        assert.deepEqual(Object.keys(mcpConfig.mcpServers), ["gitReview"]);
+        // A task must stay resumable.
+        assert.ok(!args.includes("--no-session-persistence"));
+      }
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("keeps subdirectory project rules for a read-only task", () => {
+    const testEnv = createTestEnvironment();
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      const sub = path.join(testEnv.workspaceDir, "sub");
+      fs.mkdirSync(path.join(sub, ".claude"), { recursive: true });
+      fs.writeFileSync(
+        path.join(sub, ".claude", "settings.json"),
+        JSON.stringify({ permissions: { deny: ["Read(./data/secret.txt)", "WebFetch"] } }),
+        "utf8"
+      );
+      const invocationFile = path.join(testEnv.rootDir, "sub-task-invocation.json");
+      runCompanion(["task", "--cwd", sub, "--quiet-progress", "inspect delay=20"], {
+        env: { ...testEnv.env, CLAUDE_INVOCATION_FILE: invocationFile },
+      });
+      const invocation = JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+      const disallowed = optionValues(invocation.args, "--disallowedTools");
+
+      assert.equal(invocation.cwd, fs.realpathSync.native(testEnv.workspaceDir));
+      assert.ok(disallowed.includes("WebFetch"), JSON.stringify(disallowed));
+      assert.ok(disallowed.includes(`Read(/${fs.realpathSync.native(sub)}/**/data/secret.txt)`));
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("stops a write task when the sandbox is unavailable", () => {
+    const testEnv = createTestEnvironment();
+
+    try {
+      const result = runCompanionExpectFailure(
+        ["task", "--cwd", testEnv.workspaceDir, "--write", "--quiet-progress", "edit delay=20"],
+        { env: { ...testEnv.env, CLAUDE_FAKE_SANDBOX_UNAVAILABLE: "1" } }
+      );
+      assert.match(result.stdout, /sandbox required but unavailable/);
+      assert.doesNotMatch(result.stdout, /completed:/);
+
+      // Older versions let project settings loosen the sandbox.
+      const argsFile = path.join(testEnv.rootDir, "old-cli-args.json");
+      const refused = runCompanionExpectFailure(
+        ["task", "--cwd", testEnv.workspaceDir, "--write", "--quiet-progress", "edit delay=20"],
+        { env: { ...testEnv.env, CLAUDE_FAKE_VERSION: "2.1.320 (Claude Code)", CLAUDE_ARGS_FILE: argsFile } }
+      );
+      assert.match(refused.stdout, /CLAUDE_WRITE_UNSUPPORTED: .*2\.1\.321 or later/);
+      assert.equal(fs.existsSync(argsFile), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("stops a write task when Claude Code would skip project rules", () => {
+    const testEnv = createTestEnvironment();
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      const settingsFile = path.join(testEnv.workspaceDir, ".claude", "settings.json");
+      const invocationFile = path.join(testEnv.rootDir, "write-invocation.json");
+      fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+      const args = ["task", "--cwd", testEnv.workspaceDir, "--write", "--quiet-progress", "edit delay=20"];
+      const env = { ...testEnv.env, CLAUDE_INVOCATION_FILE: invocationFile };
+
+      for (const settings of ["{", '\uFEFF{"permissions":{"deny":["Read(.env) x"]}}', '{"permissions":{"deny":["Read(.env) x"]}}', '{"permissions":{"deny":"Read(.env)"}}']) {
+        fs.writeFileSync(settingsFile, settings, "utf8");
+        const refused = runCompanionExpectFailure(args, { env });
+        assert.match(`${refused.stdout}\n${refused.stderr}`, /PROJECT_SETTINGS_UNSUPPORTED[\s\S]*Do not edit or remove/, settings);
+        assert.equal(fs.existsSync(invocationFile), false, settings);
+      }
+
+      // Claude Code loads these itself in a write task, so nothing is lost.
+      const valid = JSON.stringify({ permissions: { deny: ["Read(*.env)", "Read(!sample.env)"], futureKey: true } });
+      for (const settings of [valid, `\uFEFF${valid}`, "", " \n"]) {
+        fs.writeFileSync(settingsFile, settings, "utf8");
+        fs.rmSync(invocationFile, { force: true });
+        runCompanion(args, { env });
+        assert.equal(fs.existsSync(invocationFile), true, JSON.stringify(settings));
+      }
+      const invocation = JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+      assert.equal(invocation.args.includes("--setting-sources"), false);
+      assert.equal(invocation.cwd, fs.realpathSync.native(testEnv.workspaceDir));
     } finally {
       cleanupTestEnvironment(testEnv);
     }

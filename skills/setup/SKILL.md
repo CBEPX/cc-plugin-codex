@@ -19,11 +19,13 @@ Supported arguments:
 Workflow:
 - First run the machine-readable read-only probe:
   `node "<plugin-root>/scripts/claude-companion.mjs" setup --check --json`
-- `--check` is read-only: it reports config and hook-trust repairs without applying them.
+- `--check` is read-only: it reports config repairs and hooks that need review without changing anything.
 - If it reports that Claude Code is unavailable and `npm` is available, ask whether to install Claude Code now.
 - If the user agrees, run `npm install -g @anthropic-ai/claude-code` and rerun setup.
 - If Claude Code is already installed or `npm` is unavailable, do not ask about installation.
-- Unless the user explicitly requested `--check`, if the check reports a missing stable hook launcher, native plugin hook feature, or hook trust, run setup once without `--check`. The companion repairs the launcher, `[features].hooks`, and this plugin's native hook trust hashes itself.
+- Unless the user explicitly requested `--check`, if the check reports a missing stable hook launcher or native plugin hook feature, run setup once without `--check`. The companion repairs the launcher and `[features].hooks` itself.
+- Setup never changes hook trust. If it reports `untrusted` or `modified` hooks, only a person can approve them. Tell the user to open `/hooks` in Codex, review each reported hook, and approve only the hooks that they expect.
+- Never write `hooks.state` or `trusted_hash`, and never bypass hook trust for the user.
 - After the decision flow is complete, run the final user-facing command without `--json`:
   `node "<plugin-root>/scripts/claude-companion.mjs" setup $ARGUMENTS`
 
