@@ -2701,7 +2701,7 @@ if (args.at(-1) === process.env.CC_TEST_LOCK_OWNER_PID) {
       { name: "streamed BLOCK line without a final result", stream: "ALLOW: looks fine\nBLOCK: data loss", text: "", reason: /data loss/, firstLine: "BLOCK: data loss" },
       { name: "streamed preamble without a final result", stream: "Review complete. ALLOW: looks fine", text: "", reason: unexpected, firstLine: "Review complete. ALLOW: looks fine" },
       { name: "ALLOW result after a BLOCK text block", stream: ["I found an issue.", "BLOCK: data loss", "ALLOW: quoted"], text: "ALLOW: quoted", reason: /data loss/, firstLine: "BLOCK: data loss" },
-      ...["**BLOCK:** data loss", "- BLOCK: data loss", "## BLOCK: data loss", "> BLOCK: data loss", "> - **BLOCK: data loss**"].map((line) => (
+      ...["**BLOCK:** data loss", "- BLOCK: data loss", "## BLOCK: data loss", "> BLOCK: data loss", "> - **BLOCK: data loss**", "**BLOCK**: data loss", "1. BLOCK: data loss", "2) **BLOCK** : data loss"].map((line) => (
         { name: `ALLOW followed by "${line}"`, text: `ALLOW: looks fine\n${line}`, reason: /can end: data loss/, firstLine: line }
       )),
       { name: "ALLOW followed by a BLOCK line", text: "ALLOW: looks fine\nBLOCK: data loss", reason: /data loss/, firstLine: "BLOCK: data loss" },

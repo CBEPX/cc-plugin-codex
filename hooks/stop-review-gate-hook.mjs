@@ -127,8 +127,8 @@ function buildStopReviewPrompt(input = {}) {
 // Output parsing
 // ---------------------------------------------------------------------------
 
-// Markdown markers may surround BLOCK:. ALLOW: gets no such tolerance.
-const MARKED_BLOCK_RE = /^[\s>#*_~`+-]*BLOCK:[*_~`]*/;
+// Markdown and list markers may surround BLOCK and its colon. ALLOW: gets no such tolerance.
+const MARKED_BLOCK_RE = /^(?:[\s>#*_~`+-]|\d+[.)])*BLOCK[*_~`]*\s*:[*_~`]*/;
 
 /** `streamedText` is the last streamed message. The final result can be only its tail. */
 function parseStopReviewOutput(finalText, streamedText) {
